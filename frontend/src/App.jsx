@@ -1,33 +1,40 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { lazy, Suspense } from 'react';
+import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import Loader from './components/Loader';
+import { loginPath, postLoginPath } from './utils/authRedirect';
 
-// Auth pages
-import Login from './pages/auth/Login';
-import Signup from './pages/auth/Signup';
-import ForgotPassword from './pages/auth/ForgotPassword';
+// ── Lazy-loaded pages ──────────────────────────────────────
+// Auth
+const Login          = lazy(() => import('./pages/auth/Login'));
+const Signup         = lazy(() => import('./pages/auth/Signup'));
+const ForgotPassword = lazy(() => import('./pages/auth/ForgotPassword'));
+const ResetPassword  = lazy(() => import('./pages/auth/ResetPassword'));
+const AuthCallback   = lazy(() => import('./pages/auth/AuthCallback'));
 
-// User pages
-import Home from './pages/user/Home';
-import BookDetails from './pages/user/BookDetails';
-import CartPage from './pages/user/Cart';
-import PurchasedBooks from './pages/user/PurchasedBooks';
+// User
+const Home           = lazy(() => import('./pages/user/Home'));
+const BookDetails    = lazy(() => import('./pages/user/BookDetails'));
+const CartPage       = lazy(() => import('./pages/user/Cart'));
+const PurchasedBooks = lazy(() => import('./pages/user/PurchasedBooks'));
 
-// Admin pages
-import AdminDashboard from './pages/admin/AdminDashboard';
-import AddBook from './pages/admin/AddBook';
-import ManageBooks from './pages/admin/ManageBooks';
-import ViewUsers from './pages/admin/ViewUsers';
-import ViewOrders from './pages/admin/ViewOrders';
-import Payments from './pages/admin/Payments';
+// Admin
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
+const AddBook        = lazy(() => import('./pages/admin/AddBook'));
+const ManageBooks    = lazy(() => import('./pages/admin/ManageBooks'));
+const ViewUsers      = lazy(() => import('./pages/admin/ViewUsers'));
+const ViewOrders     = lazy(() => import('./pages/admin/ViewOrders'));
+const Payments       = lazy(() => import('./pages/admin/Payments'));
 
-import NotFound from './pages/NotFound';
+const NotFound       = lazy(() => import('./pages/NotFound'));
 
-// Guards
+// ── Route guards ───────────────────────────────────────────
+// Account-only pages: send guests to sign in, then bring them back here
 const RequireAuth = ({ children }) => {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) return <Loader />;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <Navigate to={loginPath(location.pathname + location.search)} replace />;
   return children;
 };
 
@@ -40,35 +47,44 @@ const RequireAdmin = ({ children }) => {
 
 const GuestOnly = ({ children }) => {
   const { user, loading } = useAuth();
+  const [params] = useSearchParams();
   if (loading) return <Loader />;
-  if (user) return <Navigate to={user.role === 'admin' ? '/admin' : '/'} replace />;
+  if (user) return <Navigate to={postLoginPath(params.get('redirect'), user)} replace />;
   return children;
 };
 
+// ── App ────────────────────────────────────────────────────
 export default function App() {
   return (
-    <Routes>
-      {/* Auth */}
-      <Route path="/login" element={<GuestOnly><Login /></GuestOnly>} />
-      <Route path="/signup" element={<GuestOnly><Signup /></GuestOnly>} />
-      <Route path="/forgot-password" element={<GuestOnly><ForgotPassword /></GuestOnly>} />
+    // Suspense wraps everything — shows Loader while any chunk downloads
+    <Suspense fallback={<Loader />}>
+      <Routes>
+        {/* Auth */}
+        <Route path="/login"           element={<GuestOnly><Login /></GuestOnly>} />
+        <Route path="/signup"          element={<GuestOnly><Signup /></GuestOnly>} />
+        <Route path="/forgot-password" element={<GuestOnly><ForgotPassword /></GuestOnly>} />
+        <Route path="/reset-password"  element={<ResetPassword />} />
+        <Route path="/auth/callback"   element={<AuthCallback />} />
 
-      {/* User */}
-      <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
-      <Route path="/books/:id" element={<RequireAuth><BookDetails /></RequireAuth>} />
-      <Route path="/cart" element={<RequireAuth><CartPage /></RequireAuth>} />
-      <Route path="/purchased" element={<RequireAuth><PurchasedBooks /></RequireAuth>} />
+        {/* Public storefront — browse and build a cart without signing in */}
+        <Route path="/"          element={<Home />} />
+        <Route path="/books/:id" element={<BookDetails />} />
 
-      {/* Admin */}
-      <Route path="/admin" element={<RequireAdmin><AdminDashboard /></RequireAdmin>} />
-      <Route path="/admin/add-book" element={<RequireAdmin><AddBook /></RequireAdmin>} />
-      <Route path="/admin/manage-books" element={<RequireAdmin><ManageBooks /></RequireAdmin>} />
-      <Route path="/admin/edit-book/:id" element={<RequireAdmin><AddBook /></RequireAdmin>} />
-      <Route path="/admin/users" element={<RequireAdmin><ViewUsers /></RequireAdmin>} />
-      <Route path="/admin/orders" element={<RequireAdmin><ViewOrders /></RequireAdmin>} />
-      <Route path="/admin/payments" element={<RequireAdmin><Payments /></RequireAdmin>} />
+        {/* Account pages */}
+        <Route path="/cart"      element={<CartPage />} />
+        <Route path="/my-books"  element={<RequireAuth><PurchasedBooks /></RequireAuth>} />
 
-      <Route path="*" element={<NotFound />} />
-    </Routes>
+        {/* Admin */}
+        <Route path="/admin"              element={<RequireAdmin><AdminDashboard /></RequireAdmin>} />
+        <Route path="/admin/add-book"     element={<RequireAdmin><AddBook /></RequireAdmin>} />
+        <Route path="/admin/books"        element={<RequireAdmin><ManageBooks /></RequireAdmin>} />
+        <Route path="/admin/edit-book/:id" element={<RequireAdmin><AddBook /></RequireAdmin>} />
+        <Route path="/admin/users"        element={<RequireAdmin><ViewUsers /></RequireAdmin>} />
+        <Route path="/admin/orders"       element={<RequireAdmin><ViewOrders /></RequireAdmin>} />
+        <Route path="/admin/payments"     element={<RequireAdmin><Payments /></RequireAdmin>} />
+
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    </Suspense>
   );
 }

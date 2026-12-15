@@ -2,6 +2,7 @@ const asyncHandler = require('express-async-handler');
 const multer = require('multer');
 const cloudinary = require('cloudinary').v2;
 const streamifier = require('streamifier');
+const jwt = require('jsonwebtoken');
 const Book = require('../models/Book');
 
 // ── Cloudinary config (reads from .env) ──────────────────
@@ -28,17 +29,62 @@ const uploadToCloudinary = (buffer, folder, resourceType = 'auto') =>
     streamifier.createReadStream(buffer).pipe(stream);
   });
 
-// ── GET all books ─────────────────────────────────────────
+// ── GET all books (public) ────────────────────────────────
+// Without ?page the full catalogue is returned (existing behaviour).
+// Optional: ?page=1&limit=24&search=dbms&category=General&sort=az|za|low|high
+const SORTS = { az: { title: 1 }, za: { title: -1 }, low: { price: 1 }, high: { price: -1 } };
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 const getAllBooks = asyncHandler(async (req, res) => {
-  const books = await Book.find().sort({ createdAt: -1 });
+  const filter = {};
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+  if (search) {
+    const rx = new RegExp(escapeRegex(search), 'i');
+    filter.$or = [{ title: rx }, { author: rx }, { category: rx }, { description: rx }];
+  }
+  if (typeof req.query.category === 'string' && req.query.category) filter.category = req.query.category;
+  const sort = SORTS[req.query.sort] || { createdAt: -1 };
+
+  // Select only fields the card UI needs (never pdfFile / bookUrl)
+  let query = Book.find(filter).select('title description author category price thumbnail createdAt').sort(sort).lean();
+
+  const page = parseInt(req.query.page, 10);
+  if (page > 0) {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 24, 1), 100);
+    const [books, total] = await Promise.all([query.skip((page - 1) * limit).limit(limit), Book.countDocuments(filter)]);
+    return res.json({ success: true, count: books.length, total, page, pages: Math.ceil(total / limit), data: books });
+  }
+
+  const books = await query;
   res.json({ success: true, count: books.length, data: books });
 });
 
 // ── GET single book ───────────────────────────────────────
+// Public visitors get the product details only. The PDF / external link is
+// returned to admins here, and to buyers via /api/orders/purchased.
+const isAdminRequest = (req) => {
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith('Bearer ')) return false;
+  try {
+    return jwt.verify(auth.split(' ')[1], process.env.JWT_SECRET).role === 'admin';
+  } catch {
+    return false;
+  }
+};
+
 const getBook = asyncHandler(async (req, res) => {
-  const book = await Book.findById(req.params.id);
+  const book = await Book.findById(req.params.id).lean();
   if (!book) { res.status(404); throw new Error('Book not found'); }
-  res.json({ success: true, data: book });
+
+  if (isAdminRequest(req)) {
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: book });
+  }
+
+  const { pdfFile, bookUrl, ...publicBook } = book;
+  publicBook.hasPdfFile = Boolean(pdfFile);
+  publicBook.hasBookUrl = Boolean(bookUrl);
+  res.json({ success: true, data: publicBook });
 });
 
 // ── ADD book (Admin) ──────────────────────────────────────

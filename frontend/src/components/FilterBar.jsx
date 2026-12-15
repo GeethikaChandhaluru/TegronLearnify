@@ -1,22 +1,46 @@
-export default function FilterBar({ search, setSearch, sort, setSort }) {
+import { useState, useEffect } from 'react';
+
+const SearchIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="11" cy="11" r="8"/>
+    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+  </svg>
+);
+
+export default function FilterBar({ onSearch, onCategory, categories = [] }) {
+  const [query, setQuery] = useState('');
+  const [cat, setCat] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => onSearch(query), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const handleCat = (e) => {
+    setCat(e.target.value);
+    onCategory(e.target.value);
+  };
+
   return (
     <div className="filter-bar">
-      <div className="search-input-wrap">
-        <span className="search-icon">🔍</span>
+      <div className="search-wrap">
+        <span className="s-icon"><SearchIcon /></span>
         <input
           type="text"
-          placeholder="Search books, authors, categories…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search books by title or author..."
+          value={query}
+          onChange={e => setQuery(e.target.value)}
         />
       </div>
-      <select className="filter-select" value={sort} onChange={(e) => setSort(e.target.value)}>
-        <option value="">Sort By</option>
-        <option value="az">A → Z</option>
-        <option value="za">Z → A</option>
-        <option value="low">Price: Low → High</option>
-        <option value="high">Price: High → Low</option>
-      </select>
+
+      {categories.length > 0 && (
+        <select className="filter-select" value={cat} onChange={handleCat}>
+          <option value="">All Categories</option>
+          {categories.map(c => (
+            <option key={c} value={c}>{c}</option>
+          ))}
+        </select>
+      )}
     </div>
   );
 }

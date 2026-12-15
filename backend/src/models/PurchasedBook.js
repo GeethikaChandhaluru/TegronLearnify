@@ -16,19 +16,19 @@ const purchasedBookSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Order',
     },
-    pricePaid: {
-      type: Number,
-      required: true,
-    },
-    purchasedAt: {
-      type: Date,
-      default: Date.now,
-    },
+    pricePaid:   { type: Number, required: true },
+    purchasedAt: { type: Date,   default: Date.now },
   },
   { timestamps: true }
 );
 
-// Prevent duplicate purchases
+// Unique purchase guard (existing)
 purchasedBookSchema.index({ user: 1, book: 1 }, { unique: true });
+
+// Speeds up "my purchased books" query
+purchasedBookSchema.index({ user: 1, purchasedAt: -1 });
+
+// Speeds up admin top-books aggregation on PurchasedBook
+purchasedBookSchema.index({ book: 1 });
 
 module.exports = mongoose.model('PurchasedBook', purchasedBookSchema);

@@ -5,14 +5,20 @@ const {
   checkoutCart,
   getMyOrders,
   getPurchasedBooks,
+  getBookAccess,
+  streamBookFile,
 } = require('../controllers/orderController');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, requireVerified } = require('../middleware/authMiddleware');
+
+// Opened directly by the PDF reader (iframe / download): authorised by a short-lived read token
+router.get('/library/file', streamBookFile);
 
 router.use(protect);
 
-router.post('/buy-now/:bookId', buyNow);
-router.post('/checkout', checkoutCart);
+router.post('/buy-now/:bookId', requireVerified, buyNow);
+router.post('/checkout', requireVerified, checkoutCart);
 router.get('/', getMyOrders);
 router.get('/purchased', getPurchasedBooks);
+router.get('/library/:bookId/access', getBookAccess);
 
 module.exports = router;

@@ -1,82 +1,73 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import Navbar from '../../components/Navbar';
 import Loader from '../../components/Loader';
 import ConfirmModal from '../../components/ConfirmModal';
 import { useCart } from '../../context/CartContext';
-import { checkoutCart, createRazorpayOrder, verifyRazorpayPayment } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
+import { startCheckout } from '../../utils/checkout';
+import { loginPath } from '../../utils/authRedirect';
 import toast from 'react-hot-toast';
-import { getFileUrl } from '../../utils/urlHelper';
+import { getImageUrl } from '../../utils/urlHelper';
+
+const TrashIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/>
+    <path d="M10 11v6"/><path d="M14 11v6"/>
+    <path d="M9 6V4h6v2"/>
+  </svg>
+);
+
+const BookIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+  </svg>
+);
+
+const CartEmptyIcon = () => (
+  <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/>
+    <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>
+  </svg>
+);
 
 export default function CartPage() {
   const navigate = useNavigate();
-  const { cart, removeFromCart, clearCartLocal } = useCart();
+  const { user } = useAuth();
+  const { cart, removeFromCart, loadCart } = useCart();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [checkingOut, setCheckingOut] = useState(false);
-  const [toRemove, setToRemove] = useState(null); // { bookId, title }
+  const [toRemove, setToRemove] = useState(null);
   const [showCheckout, setShowCheckout] = useState(false);
+  const resumed = useRef(false);
 
   const items = cart?.items || [];
   const totalAmt = items.reduce((s, i) => s + (i.book?.price || 0), 0);
 
+  // Back from sign-in with ?checkout=1: continue to the order confirmation
+  useEffect(() => {
+    if (!user || !cart || resumed.current || searchParams.get('checkout') !== '1') return;
+    resumed.current = true;
+    setSearchParams({}, { replace: true });
+    if (items.length) setShowCheckout(true);
+  }, [user, cart, items.length, searchParams, setSearchParams]);
+
+  const proceed = () => {
+    if (!user) { navigate(loginPath('/cart?checkout=1')); return; }
+    setShowCheckout(true);
+  };
+
   const handleCheckout = async () => {
     setShowCheckout(false);
-
-    if (items.length === 0) {
-      toast.error('Your cart is empty');
-      return;
-    }
-
-    if (totalAmt <= 0) {
-      await checkoutCart();
-      clearCartLocal();
-      toast.success('Order Confirmed Successfully! 🎉');
-      navigate('/purchased');
-      return;
-    }
-
+    if (items.length === 0) { toast.error('Your cart is empty'); return; }
     setCheckingOut(true);
-
-    try {
-      const orderRes = await createRazorpayOrder(totalAmt);
-
-      const { order, key } = orderRes.data;
-
-      const options = {
-        key,
-        amount: order.amount,
-        currency: order.currency,
-        name: 'Tegron Learnify',
-        description: 'Book Purchase',
-        order_id: order.id,
-
-        handler: async function (response) {
-          try {
-            const verifyRes = await verifyRazorpayPayment(response);
-
-            if (verifyRes.data.success) {
-              await checkoutCart();
-              clearCartLocal();
-              toast.success('Order Confirmed Successfully! 🎉');
-              navigate('/purchased');
-            } else {
-              toast.error('Payment verification failed');
-            }
-          } catch (err) {
-            toast.error('Payment verification failed');
-          }
-        },
-
-        theme: {
-          color: '#28C7D9',
-        },
-      };
-
-      const rzp = new window.Razorpay(options);
-      rzp.open();
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Payment failed');
-    } finally {
-      setCheckingOut(false);
+    const result = await startCheckout({ source: 'cart' }, { user, description: 'Book purchase' });
+    setCheckingOut(false);
+    if (result === 'success') {
+      await loadCart();
+      toast.success('Order confirmed!');
+      navigate('/my-books');
     }
   };
 
@@ -89,18 +80,15 @@ export default function CartPage() {
   return (
     <>
       <Navbar />
-
-      <div className="page-hero">
-        <div className="page-hero-inner">
-          <h1>Your <span>Cart</span></h1>
-          <p>{items.length} item{items.length !== 1 ? 's' : ''} ready for checkout</p>
+      <div className="page-body">
+        <div className="page-header">
+          <h1>Your Cart</h1>
+          <p>{items.length} item{items.length !== 1 ? 's' : ''} in your cart</p>
         </div>
-      </div>
 
-      <div className="page-wrap section">
         {items.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-icon">🛒</div>
+          <div className="empty-state card card-pad">
+            <CartEmptyIcon />
             <h3>Your cart is empty</h3>
             <p>Browse our collection and add books you love</p>
             <button className="btn btn-primary" onClick={() => navigate('/')}>Browse Books</button>
@@ -108,82 +96,96 @@ export default function CartPage() {
         ) : (
           <div className="cart-layout">
             {/* Items */}
-            <div className="cart-items">
-              {items.map((item) => (
-                <div key={item._id} className="cart-item">
-                  {item.book?.thumbnail ? (
-                    <img src={getFileUrl(item.book.thumbnail)} alt={item.book.title} className="cart-item-img" />
-                  ) : (
-                    <div className="cart-item-img-placeholder">📖</div>
-                  )}
-                  <div className="cart-item-info">
-                    <h4 className="cart-item-title">{item.book?.title}</h4>
-                    <p className="cart-item-price">
+            <div>
+              <p className="cart-section-title">Cart Items ({items.length})</p>
+              <div className="cart-items-list">
+                {items.map((item) => (
+                  <div key={item._id} className="cart-item">
+                    {item.book?.thumbnail ? (
+                      <img src={getImageUrl(item.book.thumbnail, 160)} alt={item.book.title} className="cart-item-img" />
+                    ) : (
+                      <div className="cart-item-img-placeholder">
+                        <BookIcon />
+                      </div>
+                    )}
+                    <div className="cart-item-info">
+                      <div className="cart-item-title">{item.book?.title}</div>
+                      {item.book?.category && (
+                        <div className="cart-item-cat">{item.book.category}</div>
+                      )}
+                    </div>
+                    <div className="cart-item-price">
                       {item.book?.price === 0 ? 'FREE' : `₹${item.book?.price?.toFixed(2)}`}
-                    </p>
+                    </div>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      style={{ color: 'var(--danger)' }}
+                      onClick={() => setToRemove({ bookId: item.book._id, title: item.book.title })}
+                      aria-label={`Remove ${item.book?.title} from cart`}
+                    >
+                      <TrashIcon />
+                    </button>
                   </div>
-                  <button className="btn btn-danger btn-sm"
-                    style={{ flexShrink: 0 }}
-                    onClick={() => setToRemove({ bookId: item.book._id, title: item.book.title })}>
-                    🗑️ Remove
-                  </button>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
 
             {/* Summary */}
-            <div className="cart-summary">
+            <div className="order-summary-card">
               <h3>Order Summary</h3>
               {items.map((item) => (
-                <div key={item._id} className="cart-summary-row">
-                  <span style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-                    {item.book?.title?.slice(0, 22)}{item.book?.title?.length > 22 ? '…' : ''}
-                  </span>
+                <div key={item._id} className="summary-row">
+                  <span>{item.book?.title?.length > 24 ? item.book.title.slice(0, 24) + '...' : item.book?.title}</span>
                   <span style={{ fontWeight: 600 }}>
                     {item.book?.price === 0 ? 'FREE' : `₹${item.book?.price?.toFixed(2)}`}
                   </span>
                 </div>
               ))}
-              <div className="cart-summary-row total">
+              <div className="summary-row total">
                 <span>Total</span>
-                <span style={{ color: 'var(--orange-red)' }}>₹{totalAmt.toFixed(2)}</span>
+                <span className="tot-price">{`₹${totalAmt.toFixed(2)}`}</span>
               </div>
-              <button className="btn btn-primary btn-full" style={{ marginTop: '20px' }}
-                onClick={() => setShowCheckout(true)} disabled={checkingOut}>
-                {checkingOut ? 'Processing…' : '🚀 Checkout'}
-              </button>
-              <button className="btn btn-outline btn-full" style={{ marginTop: '10px', fontSize: '0.875rem' }}
-                onClick={() => navigate('/')}>
-                Continue Browsing
-              </button>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '16px' }}>
+                <button
+                  className="btn btn-primary btn-full"
+                  onClick={proceed}
+                  disabled={checkingOut}
+                >
+                  {checkingOut ? 'Processing...' : user ? 'Proceed to Checkout' : 'Sign in to Checkout'}
+                </button>
+                {!user && (
+                  <p style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center', margin: 0 }}>
+                    Your cart is saved and will be kept after you sign in.
+                  </p>
+                )}
+                <button className="btn btn-secondary btn-full" onClick={() => navigate('/')}>
+                  Continue Shopping
+                </button>
+              </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Remove confirmation */}
       {toRemove && (
         <ConfirmModal
-          icon="🗑️"
           title="Remove Item?"
           message={`Remove "${toRemove.title}" from your cart?`}
           confirmText="Remove"
           cancelText="Keep"
-          danger={true}
+          variant="danger"
           onConfirm={doRemove}
           onCancel={() => setToRemove(null)}
         />
       )}
 
-      {/* Checkout confirmation */}
       {showCheckout && (
         <ConfirmModal
-          icon="🚀"
-          title="Confirm Order?"
+          title="Confirm Order"
           message={`Place order for ${items.length} book${items.length > 1 ? 's' : ''} totalling ₹${totalAmt.toFixed(2)}?`}
-          confirmText="Yes, Place Order"
+          confirmText="Place Order"
           cancelText="Review Cart"
-          danger={false}
+          variant="success"
           onConfirm={handleCheckout}
           onCancel={() => setShowCheckout(false)}
         />

@@ -2,142 +2,104 @@ const asyncHandler = require('express-async-handler');
 const crypto = require('crypto');
 const User = require('../models/User');
 const generateToken = require('../utils/generateToken');
+const { getSupabaseUser, httpError } = require('../services/supabaseAuth');
+const logger = require('../utils/logger');
 
-// @desc    Register new user
-// @route   POST /api/auth/signup
-// @access  Public
-const signup = asyncHandler(async (req, res) => {
-  const { username, email, password } = req.body;
+// Sign-up, sign-in, Google sign-in, email confirmation and password reset are
+// handled by Supabase Auth in the browser. The backend only exchanges a
+// verified Supabase session for this app's own token, so customers, orders,
+// purchases and admin roles stay in MongoDB exactly as before.
 
-  if (!username || !email || !password) {
-    res.status(400);
-    throw new Error('Please fill in all fields');
-  }
-
-  const userExists = await User.findOne({ email: email.toLowerCase() });
-  if (userExists) {
-    res.status(400);
-    throw new Error('You already have an account, please login');
-  }
-
-  const user = await User.create({ username, email, password });
-
-  if (user) {
-    res.status(201).json({
-      success: true,
-      data: {
-        _id: user._id,
-        username: user.username,
-        email: user.email,
-        role: user.role,
-        token: generateToken(user._id, user.role),
-      },
-    });
-  } else {
-    res.status(400);
-    throw new Error('Invalid user data');
-  }
+const authPayload = (user) => ({
+  _id: user._id,
+  username: user.username,
+  email: user.email,
+  role: user.role,
+  token: generateToken(user._id, user.role),
 });
 
-// @desc    Login user
-// @route   POST /api/auth/login
-// @access  Public
-const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
+const providersOf = (su) => [
+  ...(Array.isArray(su.app_metadata?.providers) ? su.app_metadata.providers : []),
+  su.app_metadata?.provider,
+].filter(Boolean);
 
-  if (!email || !password) {
-    res.status(400);
-    throw new Error('Please provide email and password');
+// Linking a Supabase login to an EXISTING Tegron account (matched by email)
+// is only safe if the person proved they own the inbox: Google verified it,
+// or Supabase actually emailed them (sign-up confirmation or password reset).
+// An auto-confirmed email sign-up proves nothing, so it may not take over
+// an existing account (e.g. the admin's).
+const ownsInbox = (su) =>
+  providersOf(su).some((p) => p !== 'email') ||
+  Boolean(su.confirmation_sent_at || su.recovery_sent_at);
+
+const displayName = (su) => {
+  const meta = su.user_metadata || {};
+  let name = String(meta.full_name || meta.name || su.email.split('@')[0] || '').trim().slice(0, 50);
+  if (name.length < 3) name = (name + ' User').trim();
+  return name;
+};
+
+// @desc    Exchange a Supabase session for a Tegron Learnify session
+// @route   POST /api/auth/supabase   body: { accessToken }
+// @access  Public (rate limited)
+const supabaseLogin = asyncHandler(async (req, res) => {
+  const su = await getSupabaseUser(req.body?.accessToken);
+
+  const email = String(su.email || '').trim().toLowerCase();
+  if (!email) throw httpError(400, 'Your sign-in account has no email address.');
+  if (!su.email_confirmed_at) {
+    throw httpError(403, 'Please confirm your email address first. Check your inbox for the confirmation link.', 'EMAIL_NOT_VERIFIED');
   }
 
-  const user = await User.findOne({ email: email.toLowerCase() });
-
-  if (!user || !(await user.matchPassword(password))) {
-    res.status(401);
-    throw new Error('Wrong credentials entered');
-  }
-
-  res.json({
-    success: true,
-    data: {
-      _id: user._id,
-      username: user.username,
-      email: user.email,
-      role: user.role,
-      token: generateToken(user._id, user.role),
-    },
-  });
-});
-
-// @desc    Forgot Password - send reset token
-// @route   POST /api/auth/forgot-password
-// @access  Public
-const forgotPassword = asyncHandler(async (req, res) => {
-  const { email } = req.body;
-
-  const user = await User.findOne({ email: email.toLowerCase() });
-  if (!user) {
-    res.status(404);
-    throw new Error('No account found with that email');
-  }
-
-  // Generate reset token
-  const resetToken = crypto.randomBytes(32).toString('hex');
-  user.resetPasswordToken = crypto
-    .createHash('sha256')
-    .update(resetToken)
-    .digest('hex');
-  user.resetPasswordExpire = Date.now() + 15 * 60 * 1000; // 15 minutes
-
-  await user.save({ validateBeforeSave: false });
-
-  // In production, send email. For now, return token in response.
-  const resetUrl = `${process.env.CLIENT_URL}/reset-password/${resetToken}`;
-
-  res.json({
-    success: true,
-    message: 'Password reset link generated',
-    resetUrl, // Remove this in production — send via email
-  });
-});
-
-// @desc    Reset Password
-// @route   PUT /api/auth/reset-password/:token
-// @access  Public
-const resetPassword = asyncHandler(async (req, res) => {
-  const hashedToken = crypto
-    .createHash('sha256')
-    .update(req.params.token)
-    .digest('hex');
-
-  const user = await User.findOne({
-    resetPasswordToken: hashedToken,
-    resetPasswordExpire: { $gt: Date.now() },
-  });
+  let user = await User.findOne({ supabaseId: su.id });
 
   if (!user) {
-    res.status(400);
-    throw new Error('Invalid or expired reset token');
+    const existing = await User.findOne({ email });
+    if (existing) {
+      if (existing.supabaseId && existing.supabaseId !== su.id) {
+        throw httpError(409, 'This email is already linked to a different sign-in. Please contact support.');
+      }
+      if (!ownsInbox(su)) {
+        throw httpError(409, 'An account with this email already exists. Please confirm your email or sign in with Google.');
+      }
+      existing.supabaseId = su.id;
+      existing.isVerified = true;
+      user = await existing.save();
+      logger.info('Existing account linked to Supabase sign-in', { userId: String(user._id) });
+    } else {
+      try {
+        user = await User.create({
+          username: displayName(su),
+          email,
+          supabaseId: su.id,
+          isVerified: true,
+          // Not usable for signing in (Supabase handles passwords); keeps the
+          // schema's password rules satisfied for older code paths.
+          password: crypto.randomBytes(32).toString('hex'),
+        });
+      } catch (err) {
+        if (err.code === 11000) {
+          // Two simultaneous first logins – use the account the other request made
+          user = await User.findOne({ supabaseId: su.id });
+          if (!user) throw err;
+        } else {
+          throw err;
+        }
+      }
+    }
+  } else if (user.isVerified === false) {
+    user.isVerified = true;
+    await user.save();
   }
 
-  user.password = req.body.password;
-  user.resetPasswordToken = undefined;
-  user.resetPasswordExpire = undefined;
-  await user.save();
-
-  res.json({
-    success: true,
-    message: 'Password reset successful',
-    token: generateToken(user._id, user.role),
-  });
+  res.json({ success: true, data: authPayload(user) });
 });
 
-// @desc    Get current user profile
 // @route   GET /api/auth/me
 // @access  Private
 const getMe = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id).select('-password');
+  const user = await User.findById(req.user._id).select('-password -resetPasswordToken -resetPasswordExpire');
   res.json({ success: true, data: user });
 });
 
-module.exports = { signup, login, forgotPassword, resetPassword, getMe };
+module.exports = { supabaseLogin, getMe };

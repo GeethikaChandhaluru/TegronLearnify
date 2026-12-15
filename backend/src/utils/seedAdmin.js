@@ -1,9 +1,8 @@
-const dotenv = require('dotenv');
+require('../config/env'); // loads backend/.env
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const connectDB = require('../config/db');
 
-dotenv.config();
 
 const seedAdmin = async () => {
   await connectDB();

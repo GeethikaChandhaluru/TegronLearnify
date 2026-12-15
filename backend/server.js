@@ -1,71 +1,43 @@
-const express = require('express');
-const cors = require('cors');
-const dotenv = require('dotenv');
-const path = require('path');
-// Load env variables
-dotenv.config();
-// DB connection
+const { checkEnv, isProduction } = require('./src/config/env'); // loads backend/.env first
+const mongoose = require('mongoose');
+const logger = require('./src/utils/logger');
+
+// ── Startup configuration check (names only, never values) ──
+const { missingCore, missingIntegrations } = checkEnv();
+if (missingCore.length) {
+  logger.error('Missing required environment variables. Add them to backend/.env', { missing: missingCore });
+  process.exit(1);
+}
+for (const { name, missing } of missingIntegrations) {
+  const msg = `${name} is not configured; related features are disabled until these are set`;
+  if (isProduction()) logger.error(msg, { missing });
+  else logger.warn(msg, { missing });
+}
+
 const connectDB = require('./src/config/db');
-// Error middleware
-const { errorHandler } = require('./src/middleware/errorMiddleware');
-// Routes
-const authRoutes = require('./src/routes/authRoutes');
-const bookRoutes = require('./src/routes/bookRoutes');
-const cartRoutes = require('./src/routes/cartRoutes');
-const orderRoutes = require('./src/routes/orderRoutes');
-const adminRoutes = require('./src/routes/adminRoutes');
-// Initialize app
-const app = express();
-// Connect DB
-connectDB();
-// ======================
-// 🔥 CORS FIX (IMPORTANT)
-// ======================
-app.use(cors({
-  origin: [
-    process.env.CLIENT_URL,
-    "https://tegron-learnify-a1d1.vercel.app",
-    "https://tegronlearnify-6vzp.vercel.app",
-    "http://localhost:5173"
-  ].filter(Boolean),
-  methods: ["GET", "POST", "PUT", "DELETE"],
-  credentials: true
-}));
-// ======================
-// Middleware
-// ======================
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-// ======================
-// Static files
-// ======================
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
-// ======================
-// Routes
-// ======================
-app.use('/api/auth', authRoutes);
-app.use('/api/books', bookRoutes);
-app.use('/api/cart', cartRoutes);
-app.use('/api/orders', orderRoutes);
-app.use('/api/admin', adminRoutes);
-// ======================
-// Health check
-// ======================
-app.get('/', (req, res) => {
-  res.status(200).json({ message: 'Tegron Learnify API is running 📚' });
-});
+const app = require('./src/app');
 
-const paymentRoutes = require("./src/routes/paymentRoutes");
-
-app.use("/api/payments", paymentRoutes);
-// ======================
-// Error handler
-// ======================
-app.use(errorHandler);
-// ======================
-// Server start
-// ======================
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
-  console.log(`🚀 Server running on port ${PORT}`);
-});
+let server;
+
+(async () => {
+  await connectDB();
+  server = app.listen(PORT, () => logger.info(`Server running on port ${PORT}`));
+  server.on('error', (err) => {
+    logger.error(err.code === 'EADDRINUSE'
+      ? `Port ${PORT} is already in use. Stop the other server or set a different PORT in backend/.env`
+      : 'Server failed to start', { error: err.message });
+    process.exit(1);
+  });
+})();
+
+// ── Graceful shutdown ──────────────────────────────────────
+const shutdown = (signal) => {
+  logger.info(`${signal} received, shutting down`);
+  const done = () => mongoose.connection.close(false).finally(() => process.exit(0));
+  if (server) server.close(done); else done();
+  setTimeout(() => process.exit(1), 10_000).unref();
+};
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('unhandledRejection', (reason) => logger.error('Unhandled promise rejection', { error: reason }));

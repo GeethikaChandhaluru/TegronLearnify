@@ -1,81 +1,105 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import Navbar from '../../components/Navbar';
 import Loader from '../../components/Loader';
 import { useCart } from '../../context/CartContext';
-import { getBook, buyNow, createRazorpayOrder, verifyRazorpayPayment } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
+import { loginPath } from '../../utils/authRedirect';
+import { getBook, getPurchasedBooks } from '../../services/api';
+import { startCheckout } from '../../utils/checkout';
 import toast from 'react-hot-toast';
-import { getFileUrl } from '../../utils/urlHelper';
+import { getImageUrl } from '../../utils/urlHelper';
+
+const BookPlaceholderIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+  </svg>
+);
+
+const CheckIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="20 6 9 17 4 12"/>
+  </svg>
+);
+
+const BackIcon = () => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="15 18 9 12 15 6"/>
+  </svg>
+);
 
 export default function BookDetails() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { addToCart } = useCart();
+  const { addToCart, isInCart } = useCart();
+  const { user, loading: authLoading } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const autoBuyDone = useRef(false);
 
-  const [book, setBook] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [buying, setBuying] = useState(false);
+  const [book, setBook]           = useState(null);
+  const [loading, setLoading]     = useState(true);
+  const [buying, setBuying]       = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
+  const [isPurchased, setIsPurchased] = useState(false);
 
   useEffect(() => {
-    getBook(id)
-      .then(({ data }) => setBook(data.data))
-      .catch(() => { toast.error('Book not found'); navigate('/'); })
-      .finally(() => setLoading(false));
-  }, [id, navigate]);
+    if (authLoading) return;
+    const fetchData = async () => {
+      try {
+        const [bookRes, purchasedRes] = await Promise.all([
+          getBook(id),
+          user ? getPurchasedBooks() : Promise.resolve({ data: { data: [] } }),
+        ]);
+        const bookData = bookRes.data.data;
+        setBook(bookData);
+        const purchased = purchasedRes.data.data;
+        const alreadyOwned = purchased.some(p => {
+          const pId = p.book?._id || p.book;
+          return pId === bookData._id || pId?.toString() === bookData._id?.toString();
+        });
+        setIsPurchased(alreadyOwned);
+      } catch (err) {
+        toast.error('Book not found');
+        navigate('/');
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchData();
+  }, [id, navigate, user, authLoading]);
 
-  // Auto-redirect to My Books 2.5s after successful purchase
   useEffect(() => {
     if (!showSuccess) return;
-    toast.success('Order Confirmed Successfully! 🎉');
-    const timer = setTimeout(() => navigate('/purchased'), 2500);
+    toast.success('Order Confirmed!');
+    const timer = setTimeout(() => navigate('/my-books'), 2500);
     return () => clearTimeout(timer);
   }, [showSuccess, navigate]);
 
   const handleBuyNow = async () => {
+    if (isPurchased) { navigate('/my-books'); return; }
+    // Guests sign in first and come straight back here to finish the purchase
+    if (!user) { navigate(loginPath(`/books/${id}?buy=1`)); return; }
     setBuying(true);
-
-    try {
-      if (book.price === 0) {
-        await buyNow(book._id);
-        setShowSuccess(true);
-        return;
-      }
-
-      const { data } = await createRazorpayOrder(book.price);
-
-      const options = {
-        key: data.key,
-        amount: data.order.amount,
-        currency: data.order.currency,
-        name: 'Tegron Learnify',
-        description: book.title,
-        order_id: data.order.id,
-
-        handler: async function (response) {
-          const verifyRes = await verifyRazorpayPayment(response);
-
-          if (verifyRes.data.success) {
-            await buyNow(book._id);
-            setShowSuccess(true);
-          } else {
-            toast.error('Payment verification failed');
-          }
-        },
-
-        theme: {
-          color: '#28C7D9',
-        },
-      };
-
-      const rzp = new window.Razorpay(options);
-      rzp.open();
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Payment failed');
-    } finally {
-      setBuying(false);
-    }
+    const result = await startCheckout({ source: 'buy-now', bookId: book._id }, { user, description: book.title });
+    setBuying(false);
+    if (result === 'success') { setIsPurchased(true); setShowSuccess(true); }
   };
+
+  const inCart = book ? isInCart(book._id) : false;
+  const handleAddToCart = () => {
+    if (inCart) { navigate('/cart'); return; }
+    addToCart(book._id);
+  };
+
+  // Returning from sign-in after clicking Buy Now: continue the purchase once
+  useEffect(() => {
+    if (loading || !book || !user || autoBuyDone.current) return;
+    if (searchParams.get('buy') !== '1') return;
+    autoBuyDone.current = true;
+    setSearchParams({}, { replace: true });
+    if (!isPurchased) handleBuyNow();
+  }, [loading, book, user, isPurchased, searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loading) return <><Navbar /><Loader /></>;
   if (!book) return null;
@@ -84,92 +108,114 @@ export default function BookDetails() {
     <>
       <Navbar />
 
-      {/* Order Confirmed Success Modal */}
+      {/* Success Modal */}
       {showSuccess && (
         <div className="modal-overlay">
           <div className="modal-box">
-            <div className="modal-icon">🎉</div>
-            <h3>Order Confirmed Successfully</h3>
-            <p>
-              <strong>{book.title}</strong> has been added to your library.
-              Redirecting you to <em>My Books</em> in a moment…
-            </p>
+            <div className="modal-box-icon" style={{ color: 'var(--success)' }}>
+              <CheckIcon style={{ width: 48, height: 48 }} />
+            </div>
+            <h3>Order Confirmed!</h3>
+            <p><strong>{book.title}</strong> has been added to your library. Redirecting to My Books...</p>
             <div className="modal-actions">
-              <button className="btn btn-outline" onClick={() => navigate('/')}>
-                Browse More
-              </button>
-              <button className="btn btn-primary" onClick={() => navigate('/purchased')}>
-                📚 Go to My Books
-              </button>
+              <button className="btn btn-secondary" onClick={() => navigate('/')}>Browse More</button>
+              <button className="btn btn-success" onClick={() => navigate('/my-books')}>My Books</button>
             </div>
           </div>
         </div>
       )}
 
-      <div className="page-wrap section">
+      <div className="page-body">
         {/* Breadcrumb */}
-        <div style={{ marginBottom: '24px', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-          <span style={{ cursor: 'pointer', color: 'var(--cyan)', fontWeight: 500 }}
-            onClick={() => navigate('/')}>Home</span>
-          {' / '}{book.title}
-        </div>
+        <nav className="breadcrumb">
+          <span className="link" onClick={() => navigate('/')}>Home</span>
+          <span className="breadcrumb-sep">›</span>
+          <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{book.title}</span>
+        </nav>
 
-        <div className="book-detail-layout animate-fade-up">
-          {/* Cover */}
+        <div className="book-detail-grid anim-up">
+          {/* Left – Cover */}
           <div>
-            {book.thumbnail ? (
-              <img src={getFileUrl(book.thumbnail)} alt={book.title} className="book-detail-img" />
-            ) : (
-              <div className="book-detail-img" style={{
-                display: 'flex', flexDirection: 'column',
-                alignItems: 'center', justifyContent: 'center',
-                color: 'rgba(255,255,255,0.3)',
-              }}>
-                <div style={{ fontSize: '5rem', marginBottom: '12px' }}>📖</div>
-                <div style={{ fontSize: '0.75rem', letterSpacing: '0.12em', textTransform: 'uppercase' }}>Book Cover</div>
-              </div>
-            )}
-          </div>
-
-          {/* Info */}
-          <div className="book-detail-info">
-            {book.category && book.category !== 'General' && (
-              <span className="book-detail-category">{book.category}</span>
-            )}
-            <h1 className="book-detail-title">{book.title}</h1>
-
-            <div className="book-detail-price">
-              {book.price === 0 ? <span style={{ color: '#16a34a' }}>FREE</span> : `₹${book.price.toFixed(2)}`}
+            <div className="book-detail-cover">
+              {book.thumbnail ? (
+                <img src={getImageUrl(book.thumbnail, 900)} alt={book.title} />
+              ) : (
+                <div className="book-detail-cover-placeholder">
+                  <BookPlaceholderIcon />
+                  <span style={{ fontSize: '11px', marginTop: 8, letterSpacing: '0.08em' }}>No Cover</span>
+                </div>
+              )}
             </div>
 
-            <p className="book-detail-desc">{book.description}</p>
-
-            {/* What you get */}
-            <div style={{
-              background: 'rgba(40,199,217,0.07)', border: '1.5px solid rgba(40,199,217,0.2)',
-              borderRadius: 'var(--radius-md)', padding: '16px 20px', marginBottom: '28px',
-            }}>
-              <p style={{ fontWeight: 600, color: 'var(--navy)', fontSize: '0.87rem', marginBottom: 8 }}>
-                ✅ After purchase you'll get:
-              </p>
-              <ul style={{ listStyle: 'none', color: 'var(--text-secondary)', fontSize: '0.84rem', lineHeight: 2 }}>
-                {book.pdfFile && <li>📄 Full PDF access in My Books</li>}
-                {book.bookUrl && <li>🔗 Instant access via external link</li>}
-                <li>📱 Read on any device, anytime</li>
+            <div className="what-included" style={{ marginTop: 14 }}>
+              <p className="wi-title">What's included</p>
+              <ul>
+                {(book.pdfFile || book.hasPdfFile) && <li>Full PDF — read in-app</li>}
+                {(book.bookUrl || book.hasBookUrl) && <li>External link access</li>}
+                <li>Read on any device, anytime</li>
+                <li>Lifetime access after purchase</li>
               </ul>
             </div>
+          </div>
 
-            <div className="book-detail-actions">
-              <button className="btn btn-outline" onClick={() => addToCart(book._id)}>
-                🛒 Add to Cart
-              </button>
-              <button className="btn btn-primary" onClick={handleBuyNow} disabled={buying}>
-                {buying ? 'Processing…' : '⚡ Buy Now'}
-              </button>
+          {/* Right – Info */}
+          <div className="book-detail-info">
+            {book.category && book.category !== 'General' && (
+              <span className="book-detail-cat">{book.category}</span>
+            )}
+
+            <h1 className="book-detail-title">{book.title}</h1>
+
+            {book.author && book.author !== '-' && (
+              <p style={{ color: 'var(--text-secondary)', fontSize: '14px', marginBottom: 16 }}>
+                by <strong style={{ color: 'var(--text-primary)' }}>{book.author}</strong>
+              </p>
+            )}
+
+            <div className="book-detail-price">
+              {book.price === 0
+                ? <span className="free">FREE</span>
+                : `₹${book.price.toFixed(2)}`}
             </div>
+
+            <div className="book-detail-section">
+              <div className="book-detail-section-title">About this book</div>
+              <p className="book-detail-desc">{book.description}</p>
+            </div>
+
+            {/* Purchase state */}
+            {isPurchased ? (
+              <div className="purchased-state-box">
+                <div className="owned-label">
+                  <CheckIcon /> You own this book
+                </div>
+                <div className="owned-actions">
+                  <button className="btn btn-success" onClick={() => navigate('/my-books')}>
+                    Read Book
+                  </button>
+                  <button className="btn btn-secondary" onClick={() => navigate('/')}>
+                    Browse More
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="book-detail-actions">
+                <button className="btn btn-secondary" onClick={handleAddToCart}>
+                  {inCart ? 'Go to Cart' : 'Add to Cart'}
+                </button>
+                <button className="btn btn-primary" onClick={handleBuyNow} disabled={buying}>
+                  {buying ? 'Processing...' : 'Buy Now'}
+                </button>
+              </div>
+            )}
+
+            {!isPurchased && (
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: 12 }}>
+                Instant digital access. No shipping required.
+              </p>
+            )}
           </div>
         </div>
-        {/* NO PDF iframe here — PDF only accessible after purchase in My Books */}
       </div>
     </>
   );

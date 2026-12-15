@@ -2,147 +2,182 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Navbar from '../../components/Navbar';
 import Loader from '../../components/Loader';
-import { getPurchasedBooks } from '../../services/api';
-import { getFileUrl } from '../../utils/urlHelper';
+import { getPurchasedBooks, getBookAccess, apiUrl } from '../../services/api';
+import toast from 'react-hot-toast';
+import { getImageUrl, hasAuthor } from '../../utils/urlHelper';
+
+const BookIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+  </svg>
+);
+
+const PlayIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="10"/>
+    <polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/>
+  </svg>
+);
+
+const CloseIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+    <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+  </svg>
+);
+
+const EmptyLibIcon = () => (
+  <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+  </svg>
+);
 
 export default function PurchasedBooks() {
   const navigate = useNavigate();
   const [data, setData]       = useState({ books: [], count: 0, totalSpent: 0 });
   const [loading, setLoading] = useState(true);
-  const [active, setActive]   = useState(null);
+  const [active, setActive]   = useState(null);   // { title, readUrl, downloadUrl }
+  const [error, setError]     = useState('');
+  const [opening, setOpening] = useState(null);
 
-  useEffect(() => {
+  const load = () => {
+    setLoading(true); setError('');
     getPurchasedBooks()
       .then(({ data: res }) => setData({ books: res.data, count: res.count, totalSpent: res.totalSpent }))
-      .catch(console.error)
+      .catch(err => setError(err.response?.data?.message || 'Could not load your library. Please try again.'))
       .finally(() => setLoading(false));
-  }, []);
+  };
+  useEffect(load, []);
 
-  const openBook = (pb) => {
-    const book = pb.book;
-    if (book.pdfFile) {
-      setActive(book);
-    } else if (book.bookUrl) {
-      window.open(book.bookUrl, '_blank');
-    } else {
-      setActive(book);
+  // The server checks ownership and returns a short-lived read link (PDF) or the external link
+  const openBook = async (pb) => {
+    if (!pb.book) return;
+    // Open the tab synchronously so pop-up blockers allow it; filled in once the link arrives
+    const linkTab = pb.book.hasBookUrl && !pb.book.hasPdfFile ? window.open('', '_blank') : null;
+    setOpening(pb.book._id);
+    try {
+      const { data: res } = await getBookAccess(pb.book._id);
+      const access = res.data;
+      if (access.type === 'pdf') {
+        linkTab?.close();
+        setActive({ title: access.title, readUrl: apiUrl(access.readPath), downloadUrl: apiUrl(access.downloadPath) });
+      } else if (linkTab) {
+        linkTab.opener = null;
+        linkTab.location.href = access.url;
+      } else {
+        window.open(access.url, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      linkTab?.close();
+      toast.error(err.response?.data?.message || 'Could not open this book');
+    } finally {
+      setOpening(null);
     }
+  };
+
+  const formatDate = (dateStr) => {
+    if (!dateStr) return '';
+    return new Date(dateStr).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
   return (
     <>
       <Navbar />
-
-      <div className="page-hero">
-        <div className="page-hero-inner">
-          <h1>My <span>Library</span></h1>
-          <p>Your purchased books — ready to read anytime, anywhere</p>
+      <div className="page-body">
+        <div className="page-header">
+          <h1>My Books</h1>
+          <p>Your purchased books, ready to read anytime</p>
         </div>
-      </div>
 
-      <div className="page-wrap section">
         {/* Stats */}
-        <div className="purchased-stats">
-          {[
-            { label: 'Books Purchased', value: data.count, icon: '📚', color: 'cyan' },
-            { label: 'Total Spent',     value: `₹${data.totalSpent.toFixed(2)}`, icon: '💰', color: 'orange' },
-          ].map(s => (
-            <div key={s.label} className="stat-card">
-              <div className="stat-card-label">{s.icon} {s.label}</div>
-              <div className={`stat-card-value ${s.color}`}>{s.value}</div>
-            </div>
-          ))}
+        <div className="lib-stats-row">
+          <div className="lib-stat-card">
+            <div className="lib-stat-label">Books Purchased</div>
+            <div className="lib-stat-value teal">{data.count}</div>
+          </div>
+          <div className="lib-stat-card">
+            <div className="lib-stat-label">Total Spent</div>
+            <div className="lib-stat-value red">{`₹${data.totalSpent.toFixed(2)}`}</div>
+          </div>
         </div>
 
         {loading ? (
           <Loader />
+        ) : error ? (
+          <div className="empty-state card card-pad">
+            <h3>Something went wrong</h3>
+            <p>{error}</p>
+            <button className="btn btn-primary" onClick={load}>Try Again</button>
+          </div>
         ) : data.books.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-icon">📭</div>
+          <div className="empty-state card card-pad">
+            <EmptyLibIcon />
             <h3>No books yet</h3>
             <p>You haven't purchased any books yet. Start exploring!</p>
-            <button className="btn btn-primary" onClick={() => navigate('/')}>
-              Browse Books
-            </button>
+            <button className="btn btn-primary" onClick={() => navigate('/')}>Browse Books</button>
           </div>
         ) : (
           <>
-            {/* PDF Reader modal */}
+            {/* PDF Reader */}
             {active && (
-              <div style={{
-                position: 'fixed', inset: 0, zIndex: 200,
-                background: 'rgba(10,34,56,0.85)', display: 'flex',
-                flexDirection: 'column', animation: 'fadeIn 0.2s ease',
-              }}>
-                <div style={{
-                  background: 'var(--navy)', padding: '12px 20px',
-                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                }}>
-                  <span style={{ color: 'white', fontFamily: 'Syne,sans-serif', fontWeight: 700 }}>
-                    📖 {active.title}
-                  </span>
-                  <button
-                    className="btn btn-danger"
-                    style={{ padding: '6px 14px', fontSize: '0.8rem' }}
-                    onClick={() => setActive(null)}
-                  >
-                    ✕ Close
-                  </button>
-                </div>
-                {active.pdfFile ? (
-                  <iframe src={getFileUrl(active.pdfFile)} title="PDF Reader" style={{ flex: 1, border: 'none' }} />
-                ) : (
-                  <div style={{
-                    flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    color: 'rgba(255,255,255,0.5)', flexDirection: 'column', gap: 16,
-                  }}>
-                    <div style={{ fontSize: '3rem' }}>📖</div>
-                    <p>No PDF available for this book.</p>
-                    {active.bookUrl && (
-                      <a href={active.bookUrl} target="_blank" rel="noopener noreferrer"
-                        className="btn btn-primary">
-                        Open External Link
-                      </a>
-                    )}
+              <div className="reader-overlay">
+                <div className="reader-topbar">
+                  <span className="reader-title">{active.title}</span>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <a className="btn btn-primary btn-sm" href={active.downloadUrl}>
+                      Download
+                    </a>
+                    <button className="btn btn-secondary btn-sm" onClick={() => setActive(null)}>
+                      <CloseIcon /> Close
+                    </button>
                   </div>
-                )}
+                </div>
+                <iframe src={active.readUrl} title="PDF Reader" className="reader-frame" />
               </div>
             )}
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div className="purchased-list">
               {data.books.map((pb, i) => (
                 <div
                   key={pb._id}
-                  className="purchased-book-card"
-                  style={{ animationDelay: `${i * 60}ms` }}
+                  className="purchased-item anim-up"
                   onClick={() => openBook(pb)}
+                  style={{ animationDelay: `${i * 50}ms`, ...(pb.book ? {} : { cursor: 'default', opacity: 0.7 }) }}
                 >
                   {pb.book?.thumbnail ? (
-                    <img src={getFileUrl(pb.book.thumbnail)} alt={pb.book.title}
-                      style={{ width: 70, height: 90, objectFit: 'cover', borderRadius: 8, flexShrink: 0 }} />
+                    <img
+                      src={getImageUrl(pb.book.thumbnail, 160)}
+                      alt={pb.book.title}
+                      className="purchased-item-img"
+                    />
                   ) : (
-                    <div style={{
-                      width: 70, height: 90, background: 'linear-gradient(135deg,var(--navy),var(--dark-blue))',
-                      borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      color: 'rgba(255,255,255,0.4)', fontSize: '1.5rem', flexShrink: 0,
-                    }}>📖</div>
+                    <div className="purchased-item-img-placeholder">
+                      <BookIcon />
+                    </div>
                   )}
-                  <div style={{ flex: 1 }}>
-                    <h4 style={{ fontFamily: 'Syne,sans-serif', fontSize: '1rem', fontWeight: 700, color: 'var(--navy)', marginBottom: 4 }}>
-                      {pb.book?.title}
-                    </h4>
-                    <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: 8 }}>
-                      by {pb.book?.author} · {pb.book?.category}
-                    </p>
-                    <span style={{
-                      display: 'inline-flex', alignItems: 'center', gap: 4,
-                      background: 'rgba(40,199,217,0.1)', color: 'var(--cyan)',
-                      borderRadius: 100, padding: '3px 10px', fontSize: '0.75rem', fontWeight: 600,
-                    }}>
-                      ✅ Purchased · ₹{pb.pricePaid?.toFixed(2)}
-                    </span>
+                  <div className="purchased-item-info">
+                    <div className="purchased-item-title">{pb.book?.title || 'Book no longer available'}</div>
+                    {pb.book && (
+                      <div className="purchased-item-meta">
+                        {hasAuthor(pb.book.author) ? `by ${pb.book.author}` : ''}
+                        {pb.book.category && `${hasAuthor(pb.book.author) ? ' · ' : ''}${pb.book.category}`}
+                      </div>
+                    )}
+                    <div className="purchased-item-date">
+                      Purchased {formatDate(pb.purchasedAt || pb.createdAt)}
+                      {pb.pricePaid != null && ` · ₹${pb.pricePaid.toFixed(2)}`}
+                    </div>
                   </div>
-                  <div style={{ color: 'var(--cyan)', fontSize: '1.4rem', flexShrink: 0 }}>▶</div>
+                  {pb.book && (
+                    <button
+                      className="btn btn-success btn-sm"
+                      onClick={e => { e.stopPropagation(); openBook(pb); }}
+                      disabled={opening === pb.book._id}
+                    >
+                      <PlayIcon /> {opening === pb.book._id ? 'Opening...' : pb.book.hasPdfFile ? 'Read' : 'Open'}
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

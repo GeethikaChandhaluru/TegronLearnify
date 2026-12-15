@@ -1,20 +1,32 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-
-  <!-- ✅ ADD THIS -->
-  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-
   <title>Tegron Learnify</title>
-</head>
 
+  <!-- Browser tab icon -->
+  <link rel="icon" href="/favicon.ico" sizes="48x48" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+
+  <!-- Preconnect to API server so first API call has no TCP/TLS overhead -->
+  <link rel="preconnect" href="https://tegronlearnify-2.onrender.com" crossorigin />
+
+  <!-- Preconnect to Google Fonts (Inter) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+
+  <!-- Preconnect to Cloudinary (book thumbnails) -->
+  <link rel="preconnect" href="https://res.cloudinary.com" crossorigin />
+
+  <!-- Razorpay loaded AFTER page content (defer) so it never blocks render -->
+  <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
+</head>
 <body>
   <div id="root"></div>
-
   <script type="module" src="/src/main.jsx"></script>
 </body>
-
 </html>
